@@ -19,38 +19,54 @@ solution is searched live):
   corner parity. Pruning tables are built once at startup by BFS.
 - **Search:** phase-1 depth outward (a minimal phase-1 path is ≤ 12 moves,
   but a longer phase-1 prefix can still give a shorter total — e.g. the
-  practice i004 20-move solution only reaches G1 at depth 13), phase 2
+  practice i004 15-move solution only reaches G1 at depth 13), phase 2
   inside ⟨U, D, R², F², L², B²⟩, best-first move ordering, iterative
   improvement until the node budget is spent. The pruning-table value of a
   successor is computed once by its parent and passed down, and successors
   that cannot reach G1 in the remaining depth are never recursed into — so
   the node budget is spent on productive search only.
+- **Orientation pattern database:** besides the (slice, twist) and (slice,
+  flip) pruning tables, a third table stores the minimum phase-1 moves to
+  orient all corners and edges jointly, ignoring the slice (2,048 × 2,187
+  entries, built once by BFS, max depth 9). The phase-1 heuristic is the max
+  of the three tables. The joint table is what the slice tables miss: when
+  both orientations are bad at once, only the joint distance prunes — it is
+  what lets the search reach phase-1 depth 13 on the hard cubes. (The two
+  marginal tables alone — flip-only, twist-only — add nothing: each is
+  dominated by its slice table, verified by measurement.) The joint lookup is
+  skipped for a successor the slice tables already prune, so it costs almost
+  no time.
 - **Orientations:** the same search runs on six views of the cube — the UD,
   FB and RL axes (whole-cube rotations), each in normal and inverse form —
   and the shortest solution wins. A solution for the inverse cube, inverted,
   solves the original.
-- **Budget:** a fixed node budget (96M nodes for the set), never the wall
+- **Budget:** a fixed node budget (80M nodes for the set), never the wall
   clock, so two executions write byte-identical outputs. Deterministic. The
   budget is spent in two stages: a small first cap per cube (first solution
-  plus one UD view), then the remainder is distributed in proportion to need
-  (best length so far minus 15), with each view resuming where it stopped.
+  only), then the remainder is distributed by need squared ((best length so
+  far minus 15)²), so the worst cubes get the deep search, with each view
+  resuming where it stopped. 80M nodes reproduce the 96M-node results on
+  every measured set, so the smaller budget is the shipped one (more wall
+  headroom for the same answers).
 
 ## Results (local, kit scorer)
 
 | Set | Score (of 1,000,000) | Solved | CPU |
 | --- | --- | --- | --- |
-| Practice (kit) | 727,974 | 10/10 | ~39 s |
-| Fresh set 1 (kit generator, new seed) | 750,308 | 10/10 | ~39 s |
-| Fresh set 2 | 717,107 | 10/10 | ~39 s |
-| Fresh set 3 | 764,304 | 10/10 | ~39 s |
-| Validation set 4 (new seed, never tuned on) | 702,050 | 10/10 | ~39 s |
-| Validation set 5 | 684,883 | 10/10 | ~39 s |
-| Validation set 6 | 726,521 | 10/10 | ~39 s |
+| Practice (kit) | 758,463 | 10/10 | ~35 s |
+| Fresh set 1 (kit generator, new seed) | 750,308 | 10/10 | ~35 s |
+| Fresh set 2 | 742,466 | 10/10 | ~35 s |
+| Fresh set 3 | 764,304 | 10/10 | ~35 s |
+| Validation set 4 (new seed, never tuned on) | 706,911 | 10/10 | ~35 s |
+| Validation set 5 | 726,057 | 10/10 | ~35 s |
+| Validation set 6 | 738,943 | 10/10 | ~35 s |
 
-The v1 solver (4 views, 320M nodes, equal per-cube split) scored 685,629 on
-practice and 710,088 / 666,608 on the tuning / validation fresh sets; this
-revision improves every one of those sets. The dev ceiling (best possible
-two-phase score on the practice set) is 843,270.
+The previous revision (six views, two-stage budget, no joint orientation
+table) scored 727,974 on practice and 743,906 / 704,485 on the tuning /
+validation fresh sets; this revision improves practice by 30,489 and both
+fresh means (tuning +8,453, validation +19,485), winning or tying every
+fresh set measured. The dev ceiling (best possible two-phase score on the
+practice set) is 843,270.
 
 House baseline (make.fun two-phase 1.0.0, first solution ≤ 22 moves) scores
 564,967 on the practice set. The final ranking runs on a fresh set drawn
@@ -67,9 +83,9 @@ mkdir -p out && MAKEFUN_INPUT_DIR=practice/input MAKEFUN_OUTPUT_DIR=out node mai
 ```
 
 Output folders are created `0755` and files `0644` from the moment they are
-made. One run over the whole set takes about 39 seconds of CPU on one core
+made. One run over the whole set takes about 35 seconds of CPU on one core
 (wall is similar on an unloaded machine; the 60 s grader wall is respected
-with ~20 s of headroom).
+with ~25 s of headroom).
 
 ## License
 

@@ -285,13 +285,33 @@ function initTables() {
     const parity = i % 2, s = ((i / 2) | 0) % N_SLICE2, c = (i / 2 / N_SLICE2) | 0;
     return (T.urt[c * 18 + m] * N_SLICE2 + T.slice[s * 18 + m]) * 2 + (parity ^ ((m % 3) === 1 ? 0 : 1));
   });
+  // (flip, twist) pattern database: min phase-1 moves to orient every
+  // corner and edge, ignoring the slice. 2048*2187 entries, BFS over 18 moves.
+  const N_FT = N_FLIP * N_TWIST;
+  T.pFlipTwist = new Uint8Array(N_FT).fill(255);
+  T.pFlipTwist[0] = 0;
+  {
+    const q = new Int32Array(N_FT);
+    let head = 0, tail = 0;
+    q[tail++] = 0;
+    while (head < tail) {
+      const i = q[head++];
+      const flip = (i / N_TWIST) | 0, twist = i % N_TWIST;
+      const d = T.pFlipTwist[i] + 1;
+      const fb = flip * 18, tb = twist * 18;
+      for (let m = 0; m < 18; m++) {
+        const j = T.flip[fb + m] * N_TWIST + T.twist[tb + m];
+        if (T.pFlipTwist[j] === 255) { T.pFlipTwist[j] = d; q[tail++] = j; }
+      }
+    }
+  }
   T.ready = true;
 }
 
 // ---------- search ----------
 // Total node budget for the whole set (10 cubes). Deterministic: the search
 // counts nodes only, never the clock.
-const TOTAL_NODES = 96000000;
+const TOTAL_NODES = 80000000;
 const MAX_LEN = 22;
 // Phase-1 depth is NOT capped at 12: a minimal phase-1 path is <= 12, but a
 // longer phase-1 prefix can still give a shorter total (the i004 20-move
@@ -317,7 +337,8 @@ const d1of = (flip, twist, slice) => {
   const sp = (slice / 24) | 0;
   const a = T.pSliceFlip[flip * N_SLICE + sp];
   const b = T.pSliceTwist[twist * N_SLICE + sp];
-  return a > b ? a : b;
+  const c = T.pFlipTwist[flip * N_TWIST + twist];
+  return a > b ? (a > c ? a : c) : (b > c ? b : c);
 };
 const d2of = (urf, urt, perm, parity) => {
   const a = T.pUrf[(urf * N_SLICE2 + perm) * 2 + parity];
@@ -407,12 +428,19 @@ function phase1(ctx, depth, d1, flip, twist, slice, parity, last, d2mode, axis, 
   const S = SC1[depth];
   const next = NEXT1[last];
   let n = 0;
+  const rem1 = d1 - depth - 1;
   for (let k = 0; k < next.length; k++) {
     const m = next[k];
     const a = T.flip[flip * 18 + m], b = T.twist[twist * 18 + m], c = T.slice[slice * 18 + m];
     const p = parity ^ ((m % 3) === 1 ? 0 : 1);
-    const hc = d1of(a, b, c);
-    if (hc > d1 - depth - 1) continue;
+    const sp = (c / 24) | 0;
+    let hc = T.pSliceFlip[a * N_SLICE + sp];
+    const hb = T.pSliceTwist[b * N_SLICE + sp];
+    if (hb > hc) hc = hb;
+    if (hc > rem1) continue; // already pruned: pFT (<=9) cannot revive it
+    const hf = T.pFlipTwist[a * N_TWIST + b];
+    if (hf > hc) hc = hf;
+    if (hc > rem1) continue;
     S.a[n] = a; S.b[n] = b; S.c[n] = c; S.p[n] = p; S.h[n] = hc;
     S.m[n] = m; S.idx[n] = n; n++;
   }
@@ -539,9 +567,6 @@ function solveCubeStage1(ctx, cube) {
   ctx.limit = Math.min(ctx.nodes + 3000000, ctx.stageCap);
   firstPass(ctx, cube);
   ctx.stop = false;
-  ctx.limit = ctx.stageCap;
-  ctx.stop = false;
-  optimise(ctx, cube, 0, null);
 }
 // Stage 2: continue all six views (view 0 resumes) inside nodes+allotment.
 function solveCubeStage2(ctx, cube, allotment) {
@@ -585,7 +610,7 @@ for (let idx = 0; idx < ids.length; idx++) {
   remaining -= ctx.nodes;
 }
 // Stage 2: distribute ALL remaining budget by need (bestLen - 15).
-const need = ctxs.map((c) => Math.max(0, c.bestLen - 15));
+const need = ctxs.map((c) => { const n = Math.max(0, c.bestLen - 15); return n * n; });
 const allot = new Array(ids.length).fill(0);
 {
   const sum = need.reduce((a, b) => a + b, 0);
