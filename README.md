@@ -21,25 +21,39 @@ solution is searched live):
   but a longer phase-1 prefix can still give a shorter total — e.g. the
   practice i004 20-move solution only reaches G1 at depth 13), phase 2
   inside ⟨U, D, R², F², L², B²⟩, best-first move ordering, iterative
-  improvement until the node budget is spent.
-- **Orientations:** the same search runs on four views of the cube — the
-  UD, FB and RL axes (whole-cube rotations) plus the inverse cube — and the
-  shortest solution wins. A solution for the inverse cube, inverted, solves
-  the original.
-- **Budget:** a fixed node budget (320M nodes for the set), never the wall
-  clock, so two executions write byte-identical outputs. Deterministic.
+  improvement until the node budget is spent. The pruning-table value of a
+  successor is computed once by its parent and passed down, and successors
+  that cannot reach G1 in the remaining depth are never recursed into — so
+  the node budget is spent on productive search only.
+- **Orientations:** the same search runs on six views of the cube — the UD,
+  FB and RL axes (whole-cube rotations), each in normal and inverse form —
+  and the shortest solution wins. A solution for the inverse cube, inverted,
+  solves the original.
+- **Budget:** a fixed node budget (96M nodes for the set), never the wall
+  clock, so two executions write byte-identical outputs. Deterministic. The
+  budget is spent in two stages: a small first cap per cube (first solution
+  plus one UD view), then the remainder is distributed in proportion to need
+  (best length so far minus 15), with each view resuming where it stopped.
 
 ## Results (local, kit scorer)
 
-| Set | Score (of 1,000,000) | Solved | Wall |
+| Set | Score (of 1,000,000) | Solved | CPU |
 | --- | --- | --- | --- |
-| Practice (kit) | 685,629 | 10/10 | ~24 s |
-| Fresh set 1 (kit generator, new seed) | 707,844 | 10/10 | ~25 s |
-| Fresh set 2 | 711,576 | 10/10 | ~24 s |
-| Fresh set 3 | 710,845 | 10/10 | ~24 s |
+| Practice (kit) | 727,974 | 10/10 | ~39 s |
+| Fresh set 1 (kit generator, new seed) | 750,308 | 10/10 | ~39 s |
+| Fresh set 2 | 717,107 | 10/10 | ~39 s |
+| Fresh set 3 | 764,304 | 10/10 | ~39 s |
+| Validation set 4 (new seed, never tuned on) | 702,050 | 10/10 | ~39 s |
+| Validation set 5 | 684,883 | 10/10 | ~39 s |
+| Validation set 6 | 726,521 | 10/10 | ~39 s |
+
+The v1 solver (4 views, 320M nodes, equal per-cube split) scored 685,629 on
+practice and 710,088 / 666,608 on the tuning / validation fresh sets; this
+revision improves every one of those sets. The dev ceiling (best possible
+two-phase score on the practice set) is 843,270.
 
 House baseline (make.fun two-phase 1.0.0, first solution ≤ 22 moves) scores
-5,650,000 on the practice set. The final ranking runs on a fresh set drawn
+564,967 on the practice set. The final ranking runs on a fresh set drawn
 after the deadline; this entry carries no practice answers, so its fresh-set
 scores above are the honest estimate.
 
@@ -53,7 +67,9 @@ mkdir -p out && MAKEFUN_INPUT_DIR=practice/input MAKEFUN_OUTPUT_DIR=out node mai
 ```
 
 Output folders are created `0755` and files `0644` from the moment they are
-made. One run over the whole set takes about 25 seconds on one CPU.
+made. One run over the whole set takes about 39 seconds of CPU on one core
+(wall is similar on an unloaded machine; the 60 s grader wall is respected
+with ~20 s of headroom).
 
 ## License
 

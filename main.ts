@@ -291,7 +291,7 @@ function initTables() {
 // ---------- search ----------
 // Total node budget for the whole set (10 cubes). Deterministic: the search
 // counts nodes only, never the clock.
-const TOTAL_NODES = 320000000;
+const TOTAL_NODES = 96000000;
 const MAX_LEN = 22;
 // Phase-1 depth is NOT capped at 12: a minimal phase-1 path is <= 12, but a
 // longer phase-1 prefix can still give a shorter total (the i004 20-move
@@ -327,13 +327,13 @@ const d2of = (urf, urt, perm, parity) => {
 
 // Search context for one cube.
 function newCtx(cap) {
-  return { nodes: 0, limit: cap, stop: false, best: null, bestLen: MAX_LEN + 1, bestAxis: -1, path: new Int8Array(64), found: false };
+  return { nodes: 0, limit: cap, stop: false, best: null, bestLen: MAX_LEN + 1, bestAxis: -1, path: new Int8Array(64), found: false, d1next: {} };
 }
 function record(ctx, len, axis, invFace) {
   const moves = [];
   for (let i = 0; i < len; i++) {
     const m = ctx.path[i];
-    const f = axis === 0 || axis === 3 ? (m / 3) | 0 : invFace[(m / 3) | 0];
+    const f = invFace === null ? (m / 3) | 0 : invFace[(m / 3) | 0];
     moves.push(f * 3 + (m % 3));
   }
   ctx.best = moves;
@@ -342,18 +342,20 @@ function record(ctx, len, axis, invFace) {
   ctx.found = true;
 }
 
-function phase2(ctx, depth, togo, urf, urt, perm, parity, last, d1, axis, invFace) {
+function phase2(ctx, depth, togo, urf, urt, perm, parity, last, d1, axis, invFace, h) {
   if (++ctx.nodes > ctx.limit) { ctx.stop = true; return false; }
-  if (togo === 0) return d2of(urf, urt, perm, parity) === 0;
-  if (d2of(urf, urt, perm, parity) > togo) return false;
+  if (togo === 0) return h === 0;
+  if (h > togo) return false;
   const S = SC2[depth];
   const next = NEXT2[last];
   let n = 0;
   for (let k = 0; k < next.length; k++) {
     const m = next[k];
-    S.a[n] = T.urf[urf * 18 + m]; S.b[n] = T.urt[urt * 18 + m]; S.c[n] = T.slice[perm * 18 + m];
-    S.p[n] = parity ^ ((m % 3) === 1 ? 0 : 1);
-    S.h[n] = d2of(S.a[n], S.b[n], S.c[n], S.p[n]);
+    const a = T.urf[urf * 18 + m], b = T.urt[urt * 18 + m], c = T.slice[perm * 18 + m];
+    const p = parity ^ ((m % 3) === 1 ? 0 : 1);
+    const hc = d2of(a, b, c, p);
+    if (hc > togo - 1) continue;
+    S.a[n] = a; S.b[n] = b; S.c[n] = c; S.p[n] = p; S.h[n] = hc;
     S.m[n] = m; S.idx[n] = n; n++;
   }
   for (let i = 1; i < n; i++) { // insertion sort of idx by h
@@ -365,7 +367,7 @@ function phase2(ctx, depth, togo, urf, urt, perm, parity, last, d1, axis, invFac
   for (let k = 0; k < n; k++) {
     const i = S.idx[k], m = S.m[i];
     ctx.path[d1 + depth] = m;
-    if (phase2(ctx, depth + 1, togo - 1, S.a[i], S.b[i], S.c[i], S.p[i], (m / 3) | 0, d1, axis, invFace)) return true;
+    if (phase2(ctx, depth + 1, togo - 1, S.a[i], S.b[i], S.c[i], S.p[i], (m / 3) | 0, d1, axis, invFace, S.h[i])) return true;
     if (ctx.stop) return false;
   }
   return false;
@@ -376,10 +378,10 @@ function phase2(ctx, depth, togo, urf, urt, perm, parity, last, d1, axis, invFac
 // every improvement and keep enumerating the same phase-1 depth).
 // At a G1 leaf the phase-2 coordinates are replayed from the start along
 // the phase-1 path, then merged into urtodf (valid on G1 states only).
-function phase1(ctx, depth, d1, flip, twist, slice, parity, last, d2mode, axis, invFace) {
+function phase1(ctx, depth, d1, flip, twist, slice, parity, last, d2mode, axis, invFace, h) {
   if (++ctx.nodes > ctx.limit) { ctx.stop = true; return false; }
   if (depth === d1) {
-    if (d1of(flip, twist, slice) !== 0) return false;
+    if (h !== 0) return false;
     if (d1 > 0 && IN2[ctx.path[d1 - 1]]) return false;
     const perm = slice % 24;
     // Phase-2 coordinates by replaying the phase-1 path from the start
@@ -393,7 +395,7 @@ function phase1(ctx, depth, d1, flip, twist, slice, parity, last, d2mode, axis, 
     if (urt < 0) return false;
     const dmin = d2of(urf, urt, perm, parity);
     for (let d2 = dmin; d1 + d2 < (d2mode === -2 ? ctx.bestLen : MAX_LEN + 1); d2++) {
-      if (phase2(ctx, 0, d2, urf, urt, perm, parity, last, d1, axis, invFace)) {
+      if (phase2(ctx, 0, d2, urf, urt, perm, parity, last, d1, axis, invFace, dmin)) {
         record(ctx, d1 + d2, axis, invFace);
         return d2mode !== -2; // first pass stops; optimise keeps enumerating
       }
@@ -401,15 +403,17 @@ function phase1(ctx, depth, d1, flip, twist, slice, parity, last, d2mode, axis, 
     }
     return false;
   }
-  if (d1of(flip, twist, slice) > d1 - depth) return false;
+  if (h > d1 - depth) return false;
   const S = SC1[depth];
   const next = NEXT1[last];
   let n = 0;
   for (let k = 0; k < next.length; k++) {
     const m = next[k];
-    S.a[n] = T.flip[flip * 18 + m]; S.b[n] = T.twist[twist * 18 + m]; S.c[n] = T.slice[slice * 18 + m];
-    S.p[n] = parity ^ ((m % 3) === 1 ? 0 : 1);
-    S.h[n] = d1of(S.a[n], S.b[n], S.c[n]);
+    const a = T.flip[flip * 18 + m], b = T.twist[twist * 18 + m], c = T.slice[slice * 18 + m];
+    const p = parity ^ ((m % 3) === 1 ? 0 : 1);
+    const hc = d1of(a, b, c);
+    if (hc > d1 - depth - 1) continue;
+    S.a[n] = a; S.b[n] = b; S.c[n] = c; S.p[n] = p; S.h[n] = hc;
     S.m[n] = m; S.idx[n] = n; n++;
   }
   for (let i = 1; i < n; i++) { // insertion sort of idx by h
@@ -421,7 +425,7 @@ function phase1(ctx, depth, d1, flip, twist, slice, parity, last, d2mode, axis, 
   for (let k = 0; k < n; k++) {
     const i = S.idx[k], m = S.m[i];
     ctx.path[depth] = m;
-    if (phase1(ctx, depth + 1, d1, S.a[i], S.b[i], S.c[i], S.p[i], (m / 3) | 0, d2mode, axis, invFace)) return true;
+    if (phase1(ctx, depth + 1, d1, S.a[i], S.b[i], S.c[i], S.p[i], (m / 3) | 0, d2mode, axis, invFace, S.h[i])) return true;
     if (ctx.stop) return false;
   }
   return false;
@@ -441,8 +445,10 @@ function startCoords(c) {
 function optimise(ctx, c, axis, invFace) {
   const s = startCoords(c);
   ctx.s0 = s;
-  for (let d1 = 0; d1 <= P1_MAX && d1 < ctx.bestLen && !ctx.stop; d1++) {
-    phase1(ctx, 0, d1, s.flip, s.twist, s.slice, s.parity, 6, -2, axis, invFace);
+  let d1 = ctx.d1next[axis] ?? 0;
+  for (; d1 <= P1_MAX && d1 < ctx.bestLen && !ctx.stop; d1++) {
+    phase1(ctx, 0, d1, s.flip, s.twist, s.slice, s.parity, 6, -2, axis, invFace, d1of(s.flip, s.twist, s.slice));
+    if (!ctx.stop) ctx.d1next[axis] = d1 + 1;
   }
 }
 // First-solution pass (secures a <=22 answer quickly).
@@ -450,7 +456,7 @@ function firstPass(ctx, c) {
   const s = startCoords(c);
   ctx.s0 = s;
   for (let d1 = 0; d1 <= MAX_LEN && !ctx.stop && !ctx.found; d1++) {
-    if (phase1(ctx, 0, d1, s.flip, s.twist, s.slice, s.parity, 6, -1, 0, null)) return;
+    if (phase1(ctx, 0, d1, s.flip, s.twist, s.slice, s.parity, 6, -1, 0, null, d1of(s.flip, s.twist, s.slice))) return;
   }
 }
 
@@ -519,27 +525,41 @@ function invertCube(c) {
 }
 const invertMoves = (moves) => moves.slice().reverse().map((m) => ((m / 3) | 0) * 3 + (m % 3 === 1 ? 1 : (m % 3 === 0 ? 2 : 0)));
 
-function solveCube(cube, cap) {
-  const ctx = newCtx(cap);
-  // 1) Secure a first solution (fast).
-  ctx.limit = Math.min(ctx.nodes + 3000000, cap);
+const VIEWS_OF = (cube) => [
+  { rc: cube, invFace: null, invert: false },
+  { rc: rotateCube(cube, 1), invFace: ROT[1].invFace, invert: false },
+  { rc: rotateCube(cube, 2), invFace: ROT[2].invFace, invert: false },
+  { rc: invertCube(cube), invFace: null, invert: true },
+  { rc: invertCube(rotateCube(cube, 1)), invFace: ROT[1].invFace, invert: true },
+  { rc: invertCube(rotateCube(cube, 2)), invFace: ROT[2].invFace, invert: true },
+];
+const STAGE1_CAP = 2000000; // A-nodes: ~5x more real search per node than v1's 6M
+// Stage 1: firstPass + one optimise view (UD) inside a small cap.
+function solveCubeStage1(ctx, cube) {
+  ctx.limit = Math.min(ctx.nodes + 3000000, ctx.stageCap);
   firstPass(ctx, cube);
   ctx.stop = false;
-  // 2) Optimise, axis by axis (UD, FB, RL rotations, then the inverse).
-  // The UD axis gets the largest share; 15 moves already scores 897-1000
-  // per instance, so extra axes stop there (14 is the certain maximum).
-  const SHARE = [0.4, 0.25, 0.2, 0.15];
-  const REM_SHARE = [1.0, 0.6, 0.35, 0.15];
-  for (let axis = 0; axis < 4 && ctx.bestLen > 15; axis++) {
-    const share = Math.floor((cap - ctx.nodes) * SHARE[axis] / REM_SHARE[axis]);
+  ctx.limit = ctx.stageCap;
+  ctx.stop = false;
+  optimise(ctx, cube, 0, null);
+}
+// Stage 2: continue all six views (view 0 resumes) inside nodes+allotment.
+function solveCubeStage2(ctx, cube, allotment) {
+  const cap2 = ctx.nodes + allotment;
+  const views = VIEWS_OF(cube);
+  const SHARE = [0.28, 0.18, 0.14, 0.16, 0.12, 0.12];
+  const REM_SHARE = [1.0, 0.72, 0.54, 0.40, 0.24, 0.12];
+  for (let axis = 0; axis < 6 && ctx.bestLen > 15; axis++) {
+    const share = Math.floor((cap2 - ctx.nodes) * SHARE[axis] / REM_SHARE[axis]);
     ctx.limit = ctx.nodes + share;
     ctx.stop = false;
-    const rc = axis === 0 ? cube : axis === 3 ? invertCube(cube) : rotateCube(cube, axis);
-    optimise(ctx, rc, axis, axis < 3 ? ROT[axis].invFace : null);
+    optimise(ctx, views[axis].rc, axis, views[axis].invFace);
   }
+}
+function finalMoves(ctx, cube) {
   let moves = ctx.best;
-  if (moves !== null && ctx.bestAxis === 3) moves = invertMoves(moves);
-  return { moves, used: ctx.nodes, bestLen: ctx.bestLen };
+  if (moves !== null && VIEWS_OF(cube)[ctx.bestAxis].invert) moves = invertMoves(moves);
+  return moves;
 }
 
 // ---------- driver ----------
@@ -547,14 +567,48 @@ initTables();
 const IN = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const ids = readdirSync(IN).sort();
-let remaining = TOTAL_NODES;
-for (let idx = 0; idx < ids.length; idx++) {
-  const id = ids[idx];
-  const cap = Math.floor(remaining / (ids.length - idx));
+const cubes = ids.map((id) => {
   const cube = fromFacelets(readFileSync(join(IN, id, 'cube.txt'), 'utf8').trim());
   if (cube === null) throw new Error(`${id}/cube.txt names no cube`);
-  const { moves, used } = solveCube(cube, cap);
-  remaining -= used;
+  return cube;
+});
+let remaining = TOTAL_NODES;
+const ctxs = [];
+const stage1used = [];
+// Stage 1: small cap per cube (firstPass + one optimise view).
+for (let idx = 0; idx < ids.length; idx++) {
+  const ctx = newCtx(0);
+  ctx.stageCap = Math.min(STAGE1_CAP, remaining);
+  ctxs.push(ctx);
+  solveCubeStage1(ctx, cubes[idx]);
+  stage1used.push(ctx.nodes);
+  remaining -= ctx.nodes;
+}
+// Stage 2: distribute ALL remaining budget by need (bestLen - 15).
+const need = ctxs.map((c) => Math.max(0, c.bestLen - 15));
+const allot = new Array(ids.length).fill(0);
+{
+  const sum = need.reduce((a, b) => a + b, 0);
+  if (sum === 0) {
+    for (let i = 0; i < ids.length; i++) allot[i] = Math.floor(remaining / ids.length);
+  } else {
+    for (let i = 0; i < ids.length; i++) allot[i] = Math.floor(remaining * need[i] / sum);
+  }
+}
+{
+  // Leftover from flooring goes to the neediest cube.
+  let used = allot.reduce((a, b) => a + b, 0);
+  let worst = 0;
+  for (let i = 1; i < ids.length; i++) if (need[i] > need[worst]) worst = i;
+  allot[worst] += remaining - used;
+}
+for (let idx = 0; idx < ids.length; idx++) {
+  solveCubeStage2(ctxs[idx], cubes[idx], allot[idx]);
+  remaining -= (ctxs[idx].nodes - stage1used[idx]);
+}
+for (let idx = 0; idx < ids.length; idx++) {
+  const id = ids[idx];
+  const moves = finalMoves(ctxs[idx], cubes[idx]);
   const dir = join(OUT, id);
   mkdirSync(dir, { recursive: true });
   chmodSync(dir, 0o755); // 0755 from the moment the folder is made
