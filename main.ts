@@ -331,7 +331,7 @@ const P1_MAX = 18;
 // recursion never recomputes a successor coordinate.
 function mkScratch() {
   return Array.from({ length: 40 }, () => ({
-    m: new Int8Array(18), h: new Int8Array(18), idx: new Int8Array(18),
+    m: new Int8Array(18), h: new Int8Array(18), s: new Int8Array(18), idx: new Int8Array(18),
     a: new Int32Array(18), b: new Int32Array(18), c: new Int32Array(18),
     d: new Int32Array(18), e: new Int32Array(18), f: new Int32Array(18),
     p: new Int8Array(18),
@@ -382,15 +382,18 @@ function phase2(ctx, depth, togo, urf, urt, perm, parity, last, d1, axis, invFac
     const m = next[k];
     const a = T.urf[urf * 18 + m], b = T.urt[urt * 18 + m], c = T.slice[perm * 18 + m];
     const p = parity ^ ((m % 3) === 1 ? 0 : 1);
-    const hc = d2of(a, b, c, p);
+    const pa = T.pUrf[(a * N_SLICE2 + c) * 2 + p];
+    const pb = T.pUrt[(b * N_SLICE2 + c) * 2 + p];
+    const hc = pa > pb ? pa : pb;
     if (hc > togo - 1) continue;
     S.a[n] = a; S.b[n] = b; S.c[n] = c; S.p[n] = p; S.h[n] = hc;
+    S.s[n] = pa + pb;
     S.m[n] = m; S.idx[n] = n; n++;
   }
-  for (let i = 1; i < n; i++) { // insertion sort of idx by h
-    const t = S.idx[i], hv = S.h[t];
+  for (let i = 1; i < n; i++) { // insertion sort of idx by (h, s)
+    const t = S.idx[i], hv = S.h[t], sv = S.s[t];
     let j = i;
-    while (j > 0 && S.h[S.idx[j - 1]] > hv) { S.idx[j] = S.idx[j - 1]; j--; }
+    while (j > 0 && (S.h[S.idx[j - 1]] > hv || (S.h[S.idx[j - 1]] === hv && S.s[S.idx[j - 1]] > sv))) { S.idx[j] = S.idx[j - 1]; j--; }
     S.idx[j] = t;
   }
   for (let k = 0; k < n; k++) {
@@ -443,20 +446,21 @@ function phase1(ctx, depth, d1, flip, twist, slice, parity, last, d2mode, axis, 
     const a = T.flip[flip * 18 + m], b = T.twist[twist * 18 + m], c = T.slice[slice * 18 + m];
     const p = parity ^ ((m % 3) === 1 ? 0 : 1);
     const sp = (c / 24) | 0;
-    let hc = T.pSliceFlip[a * N_SLICE + sp];
+    const ha = T.pSliceFlip[a * N_SLICE + sp];
     const hb = T.pSliceTwist[b * N_SLICE + sp];
-    if (hb > hc) hc = hb;
+    let hc = ha > hb ? ha : hb;
     if (hc > rem1) continue; // already pruned: pFT (<=9) cannot revive it
     const hf = T.pFlipTwist[a * N_TWIST + b];
     if (hf > hc) hc = hf;
     if (hc > rem1) continue;
     S.a[n] = a; S.b[n] = b; S.c[n] = c; S.p[n] = p; S.h[n] = hc;
+    S.s[n] = ha + hb + hf;
     S.m[n] = m; S.idx[n] = n; n++;
   }
-  for (let i = 1; i < n; i++) { // insertion sort of idx by h
-    const t = S.idx[i], hv = S.h[t];
+  for (let i = 1; i < n; i++) { // insertion sort of idx by (h, s)
+    const t = S.idx[i], hv = S.h[t], sv = S.s[t];
     let j = i;
-    while (j > 0 && S.h[S.idx[j - 1]] > hv) { S.idx[j] = S.idx[j - 1]; j--; }
+    while (j > 0 && (S.h[S.idx[j - 1]] > hv || (S.h[S.idx[j - 1]] === hv && S.s[S.idx[j - 1]] > sv))) { S.idx[j] = S.idx[j - 1]; j--; }
     S.idx[j] = t;
   }
   for (let k = 0; k < n; k++) {
