@@ -1,7 +1,9 @@
 // Rubik's Cube solver — Kociemba two-phase, implemented from scratch in this
 // file (the published algorithm: Herbert Kociemba's two-phase method, 1992).
 // One program answers 10 scrambled cubes in a single run, within a fixed
-// node budget (never the wall clock, so two runs write identical bytes).
+// node budget, plus a per-cube wall-clock guard (57s total) that only trips
+// on a slow machine so a run can never time out. On a fast machine the node
+// budget binds first and two runs write identical bytes.
 // No practice answers are stored anywhere: every solution is searched live.
 //
 // Coordinates (Kociemba): twist (corner orientation, 3^7), flip (edge
@@ -309,9 +311,14 @@ function initTables() {
 }
 
 // ---------- search ----------
-// Total node budget for the whole set (10 cubes). Deterministic: the search
-// counts nodes only, never the clock.
-const TOTAL_NODES = 80000000;
+// Total node budget for the whole set (10 cubes). The search counts nodes
+// only, except for a per-cube wall-clock guard (57s total budget) that stops
+// stage 2 fairly if the machine is slow, so a run can never time out;
+// on a fast machine the node budget binds first and two runs write
+// identical bytes.
+const TOTAL_NODES = 120000000;
+const WALL_BUDGET_MS = 57000; // grader budget 60s; write phase needs <0.5s
+let T_START = 0;
 const MAX_LEN = 22;
 // Phase-1 depth is NOT capped at 12: a minimal phase-1 path is <= 12, but a
 // longer phase-1 prefix can still give a shorter total (the i004 20-move
@@ -364,6 +371,7 @@ function record(ctx, len, axis, invFace) {
 }
 
 function phase2(ctx, depth, togo, urf, urt, perm, parity, last, d1, axis, invFace, h) {
+  if (ctx.guarded && (ctx.nodes & 65535) === 0 && Date.now() > ctx.deadline) { ctx.stop = true; return false; }
   if (++ctx.nodes > ctx.limit) { ctx.stop = true; return false; }
   if (togo === 0) return h === 0;
   if (h > togo) return false;
@@ -400,6 +408,7 @@ function phase2(ctx, depth, togo, urf, urt, perm, parity, last, d1, axis, invFac
 // At a G1 leaf the phase-2 coordinates are replayed from the start along
 // the phase-1 path, then merged into urtodf (valid on G1 states only).
 function phase1(ctx, depth, d1, flip, twist, slice, parity, last, d2mode, axis, invFace, h) {
+  if (ctx.guarded && (ctx.nodes & 65535) === 0 && Date.now() > ctx.deadline) { ctx.stop = true; return false; }
   if (++ctx.nodes > ctx.limit) { ctx.stop = true; return false; }
   if (depth === d1) {
     if (h !== 0) return false;
@@ -570,6 +579,8 @@ function solveCubeStage1(ctx, cube) {
 }
 // Stage 2: continue all six views (view 0 resumes) inside nodes+allotment.
 function solveCubeStage2(ctx, cube, allotment) {
+  ctx.guarded = true;
+  ctx.deadline = Date.now() + Math.max(0, ctx.timeShareMs);
   const cap2 = ctx.nodes + allotment;
   const views = VIEWS_OF(cube);
   const SHARE = [0.28, 0.18, 0.14, 0.16, 0.12, 0.12];
@@ -588,6 +599,7 @@ function finalMoves(ctx, cube) {
 }
 
 // ---------- driver ----------
+T_START = Date.now();
 initTables();
 const IN = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
@@ -627,9 +639,22 @@ const allot = new Array(ids.length).fill(0);
   for (let i = 1; i < ids.length; i++) if (need[i] > need[worst]) worst = i;
   allot[worst] += remaining - used;
 }
-for (let idx = 0; idx < ids.length; idx++) {
-  solveCubeStage2(ctxs[idx], cubes[idx], allot[idx]);
-  remaining -= (ctxs[idx].nodes - stage1used[idx]);
+{
+  // Time shares proportional to node allotment; recomputed per cube from
+  // the time left so early finishers hand unused time to later cubes.
+  const tStage2Start = Date.now();
+  let remMs = Math.max(1000, WALL_BUDGET_MS - (tStage2Start - T_START));
+  let remAllot = allot.reduce((a, b) => a + b, 0);
+  for (let idx = 0; idx < ids.length; idx++) {
+    const share = remAllot > 0 ? remMs * allot[idx] / remAllot : remMs / (ids.length - idx);
+    ctxs[idx].timeShareMs = share;
+    const t0 = Date.now();
+    solveCubeStage2(ctxs[idx], cubes[idx], allot[idx]);
+    remaining -= (ctxs[idx].nodes - stage1used[idx]);
+    const usedMs = Date.now() - t0;
+    remMs = Math.max(0, remMs - usedMs);
+    remAllot -= allot[idx];
+  }
 }
 for (let idx = 0; idx < ids.length; idx++) {
   const id = ids[idx];
