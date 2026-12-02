@@ -316,7 +316,7 @@ function initTables() {
 // stage 2 fairly if the machine is slow, so a run can never time out;
 // on a fast machine the node budget binds first and two runs write
 // identical bytes.
-const TOTAL_NODES = 120000000;
+const TOTAL_NODES = 330000000;
 const WALL_BUDGET_MS = 57000; // grader budget 60s; write phase needs <0.5s
 let T_START = 0;
 const MAX_LEN = 22;

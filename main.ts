@@ -151,32 +151,15 @@ for (let idx = 0; idx < ids.length; idx++) {
     });
   }
 }
-const results = await Promise.all(tasks.map((t) => runTask(t)));
-let stage2nodes = 0;
-for (const r of results) stage2nodes += r.nodes;
-console.error(`stage2 nodes=${stage2nodes}`);
-
-// ---------- merge (JS semantics: strictly-shorter replaces; ties -> earliest) ----------
-const finalMovesArr = [];
-for (let idx = 0; idx < ids.length; idx++) {
-  let best = stage1best[idx];
-  const views = VIEWS_OF(cubes[idx]);
-  for (let v = 0; v < 6; v++) {
-    const r = results[idx * 6 + v];
-    if (r.path.length > 0 && r.bestLen < best.len) {
-      let p = r.path;
-      if (views[v].invert) p = invertMoves(p);
-      best = { len: r.bestLen, path: p };
-    }
-  }
-  finalMovesArr.push(best);
-}
-console.error(`bestLens=${finalMovesArr.map((b) => b.len).join('/')} totalNodes=${stage1used.reduce((a, b) => a + b, 0) + stage2nodes}`);
-
-// ---------- write outputs (same bytes/format as main.ts A) ----------
-for (let idx = 0; idx < ids.length; idx++) {
+// ---------- merge + write per cube, incrementally ----------
+// Each cube's solution is written the moment its 6 view tasks resolve,
+// instead of waiting for all 60 tasks: if the grader kills the process at
+// 60s, the cubes already solved keep their solution.txt (the scorer scores
+// each instance independently; a missing cube is 0, the rest keep their
+// points). Merge semantics are unchanged (strictly-shorter replaces; ties
+// -> earliest), so the written bytes are identical to the end-write version.
+function writeSolution(idx, moves) {
   const id = ids[idx];
-  const moves = finalMovesArr[idx].path;
   const dir = join(OUT, id);
   mkdirSync(dir, { recursive: true });
   chmodSync(dir, 0o755);
@@ -184,5 +167,29 @@ for (let idx = 0; idx < ids.length; idx++) {
   writeFileSync(file, moves.map((m) => FACES[(m / 3) | 0] + SUF[m % 3]).join(' ') + '\n');
   chmodSync(file, 0o644);
 }
+const cubeDone = [];
+for (let idx = 0; idx < ids.length; idx++) {
+  const views = VIEWS_OF(cubes[idx]);
+  const p = Promise.all(tasks.slice(idx * 6, idx * 6 + 6).map((t) => runTask(t))).then((res) => {
+    let best = stage1best[idx];
+    for (let v = 0; v < 6; v++) {
+      const r = res[v];
+      if (r.path.length > 0 && r.bestLen < best.len) {
+        let pp = r.path;
+        if (views[v].invert) pp = invertMoves(pp);
+        best = { len: r.bestLen, path: pp };
+      }
+    }
+    writeSolution(idx, best.path);
+    return { idx, best, nodes: res.reduce((a, r) => a + r.nodes, 0) };
+  });
+  cubeDone.push(p);
+}
+const cubeResults = await Promise.all(cubeDone);
+let stage2nodes = 0;
+for (const c of cubeResults) stage2nodes += c.nodes;
+console.error(`stage2 nodes=${stage2nodes}`);
+const finalMovesArr = cubeResults.map((c) => c.best);
+console.error(`bestLens=${finalMovesArr.map((b) => b.len).join('/')} totalNodes=${stage1used.reduce((a, b) => a + b, 0) + stage2nodes}`);
 for (const w of workers) w.terminate();
 console.log(`r17 done moves=${finalMovesArr.map((b) => b.len).join('/')} nodes=${stage1used.reduce((a, b) => a + b, 0) + stage2nodes}`);
